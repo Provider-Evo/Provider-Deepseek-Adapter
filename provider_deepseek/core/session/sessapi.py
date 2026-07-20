@@ -9,7 +9,7 @@ from src.foundation.logger import get_logger
 
 import aiohttp
 
-from provider_deepseek.core.protocol.constants import DEFAULT_HOST
+from provider_deepseek.core.protocol.consts import DEFAULT_HOST
 from provider_deepseek.core.protocol.headers import build_headers
 
 logger = get_logger(__name__)

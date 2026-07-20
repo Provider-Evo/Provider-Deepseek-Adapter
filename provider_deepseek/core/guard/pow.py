@@ -14,7 +14,7 @@ from typing import Any, Optional, Tuple
 
 from src.foundation.logger import get_logger
 
-from provider_deepseek.core.protocol.constants import (
+from provider_deepseek.core.protocol.consts import (
     WASM_META,
     WASM_PATH,
     WASM_URL,
@@ -22,6 +22,55 @@ from provider_deepseek.core.protocol.constants import (
 from provider_deepseek.core.protocol.headers import build_basic_headers
 
 logger = get_logger(__name__)
+
+
+def _run_wasm_solve(
+    store: Any,
+    ex: Any,
+    challenge: str,
+    salt: str,
+    difficulty: int,
+    expire_at: int,
+) -> int:
+    """在已实例化的 WASM 模块上执行求解，从 ``WasmPow.solve`` 抽出。
+
+    Raises:
+        RuntimeError: WASM 求解失败。
+    """
+    mem = ex["memory"]
+    add_sp = ex["__wbindgen_add_to_stack_pointer"]
+    alloc = ex["__wbindgen_export_0"]
+    wasm_solve = ex["wasm_solve"]
+
+    def _w(off: int, data: bytes) -> None:
+        base = ctypes.cast(mem.data_ptr(store), ctypes.c_void_p).value
+        ctypes.memmove(base + off, data, len(data))  # type: ignore[arg-type]
+
+    def _r(off: int, sz: int) -> bytes:
+        base = ctypes.cast(mem.data_ptr(store), ctypes.c_void_p).value
+        return ctypes.string_at(base + off, sz)  # type: ignore[arg-type]
+
+    def _enc(text: str) -> Tuple[int, int]:
+        d = text.encode()
+        ln = len(d)
+        pv = alloc(store, ln, 1)
+        p = int(pv.value) if hasattr(pv, "value") else int(pv)
+        _w(p, d)
+        return p, ln
+
+    ret = add_sp(store, -16)
+    try:
+        pc, lc = _enc(challenge)
+        prefix = "{}_{}".format(salt, expire_at) + "_"
+        pp, lp = _enc(prefix)
+        wasm_solve(store, ret, pc, lc, pp, lp, float(difficulty))
+        st = struct.unpack("<i", _r(ret, 4))[0]
+        val = struct.unpack("<d", _r(ret + 8, 8))[0]
+        if st == 0:
+            raise RuntimeError("WASM 求解失败")
+        return int(val)
+    finally:
+        add_sp(store, 16)
 
 
 class WasmPow:
@@ -89,40 +138,51 @@ class WasmPow:
         module = Module(store.engine, self._load())
         inst = linker.instantiate(store, module)
         ex = inst.exports(store)
-        mem = ex["memory"]
-        add_sp = ex["__wbindgen_add_to_stack_pointer"]
-        alloc = ex["__wbindgen_export_0"]
-        wasm_solve = ex["wasm_solve"]
+        return _run_wasm_solve(store, ex, challenge, salt, difficulty, expire_at)
 
-        def _w(off: int, data: bytes) -> None:
-            base = ctypes.cast(mem.data_ptr(store), ctypes.c_void_p).value
-            ctypes.memmove(base + off, data, len(data))  # type: ignore[arg-type]
 
-        def _r(off: int, sz: int) -> bytes:
-            base = ctypes.cast(mem.data_ptr(store), ctypes.c_void_p).value
-            return ctypes.string_at(base + off, sz)  # type: ignore[arg-type]
-
-        def _enc(text: str) -> Tuple[int, int]:
-            d = text.encode()
-            ln = len(d)
-            pv = alloc(store, ln, 1)
-            p = int(pv.value) if hasattr(pv, "value") else int(pv)
-            _w(p, d)
-            return p, ln
-
-        ret = add_sp(store, -16)
+def _wasm_needs_refresh() -> bool:
+    """判断本地 WASM 文件是否需要重新下载。"""
+    need = not os.path.exists(WASM_PATH)
+    if not need and os.path.exists(WASM_META):
         try:
-            pc, lc = _enc(challenge)
-            prefix = "{}_{}".format(salt, expire_at) + "_"
-            pp, lp = _enc(prefix)
-            wasm_solve(store, ret, pc, lc, pp, lp, float(difficulty))
-            st = struct.unpack("<i", _r(ret, 4))[0]
-            val = struct.unpack("<d", _r(ret + 8, 8))[0]
-            if st == 0:
-                raise RuntimeError("WASM 求解失败")
-            return int(val)
-        finally:
-            add_sp(store, 16)
+            meta = json.loads(Path(WASM_META).read_text(encoding="utf-8"))
+            if time.time() - meta.get("downloaded_at", 0) > 86400:
+                need = True
+        except Exception:
+            need = True
+    return need
+
+
+def _save_wasm_content(content: bytes) -> None:
+    """将下载到的 WASM 内容落盘并更新元数据（哈希相同时仅刷新元数据时间戳）。"""
+    import hashlib
+
+    sha = hashlib.sha256(content).hexdigest()
+    if os.path.exists(WASM_PATH):
+        old = hashlib.sha256(Path(WASM_PATH).read_bytes()).hexdigest()
+        if old == sha:
+            Path(WASM_META).write_text(
+                json.dumps({"downloaded_at": time.time(), "sha256": sha}),
+                encoding="utf-8",
+            )
+            return
+
+    tmp = WASM_PATH + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(content)
+    os.replace(tmp, WASM_PATH)
+    Path(WASM_META).write_text(
+        json.dumps(
+            {
+                "downloaded_at": time.time(),
+                "sha256": sha,
+                "size": len(content),
+            }
+        ),
+        encoding="utf-8",
+    )
+    logger.info("WASM 已更新: %d bytes", len(content))
 
 
 async def download_wasm(session: Any) -> None:
@@ -132,18 +192,8 @@ async def download_wasm(session: Any) -> None:
         session: aiohttp.ClientSession 实例。
     """
     Path("persist/deepseek").mkdir(parents=True, exist_ok=True)
-    need = not os.path.exists(WASM_PATH)
-    if not need and os.path.exists(WASM_META):
-        try:
-            meta = json.loads(Path(WASM_META).read_text(encoding="utf-8"))
-            if time.time() - meta.get("downloaded_at", 0) > 86400:
-                need = True
-        except Exception:
-            need = True
-    if not need:
+    if not _wasm_needs_refresh():
         return
-
-    import hashlib
 
     try:
         async with session.get(
@@ -163,33 +213,49 @@ async def download_wasm(session: Any) -> None:
                 return
             content = await resp.read()
 
-        sha = hashlib.sha256(content).hexdigest()
-        if os.path.exists(WASM_PATH):
-            old = hashlib.sha256(Path(WASM_PATH).read_bytes()).hexdigest()
-            if old == sha:
-                Path(WASM_META).write_text(
-                    json.dumps({"downloaded_at": time.time(), "sha256": sha}),
-                    encoding="utf-8",
-                )
-                return
-
-        tmp = WASM_PATH + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(content)
-        os.replace(tmp, WASM_PATH)
-        Path(WASM_META).write_text(
-            json.dumps(
-                {
-                    "downloaded_at": time.time(),
-                    "sha256": sha,
-                    "size": len(content),
-                }
-            ),
-            encoding="utf-8",
-        )
-        logger.info("WASM 已更新: %d bytes", len(content))
+        _save_wasm_content(content)
     except Exception as exc:
         logger.warning("WASM 下载异常: %s", exc)
+
+
+def _extract_challenge_dict(data: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """从 create_pow_challenge 响应体中提取挑战字典，算法不匹配时返回 None。"""
+    biz = data["data"]["biz_data"]
+    cd = biz.get("challenge") or biz  # PoW 挑战字段在部分响应里嵌套在 challenge 键下
+    # 部分版本响应直接在 biz_data 层
+    if "algorithm" not in cd and "challenge" in biz:
+        cd = biz
+    algorithm = cd.get("algorithm", "")
+    if algorithm and algorithm != WasmPow.ALGO:
+        logger.warning("PoW 算法不匹配: %s", algorithm)
+        return None
+    return cd
+
+
+def _build_pow_payload(
+    cd: Dict[str, Any],
+    pow_solver: WasmPow,
+    target_path: str,
+) -> str:
+    """根据挑战字典求解 PoW 并编码为 Base64 JSON 字符串。"""
+    challenge = cd.get("challenge", "")
+    salt = cd.get("salt", "")
+    difficulty = int(cd.get("difficulty", 144000))
+    expire_at = int(cd.get("expire_at", int(time.time()) + 600))
+    signature = cd.get("signature", "")
+
+    ans = pow_solver.solve(challenge, salt, difficulty, expire_at)
+    pd = {
+        "algorithm": WasmPow.ALGO,
+        "challenge": challenge,
+        "salt": salt,
+        "answer": ans,
+        "signature": signature,
+        "target_path": target_path,
+    }
+    return base64.b64encode(
+        json.dumps(pd, separators=(",", ":"), ensure_ascii=False).encode()
+    ).decode()
 
 
 async def get_pow_response(
@@ -214,7 +280,7 @@ async def get_pow_response(
 
     import aiohttp as _aiohttp
 
-    from provider_deepseek.core.protocol.constants import DEFAULT_HOST
+    from provider_deepseek.core.protocol.consts import DEFAULT_HOST
     from provider_deepseek.core.protocol.headers import build_basic_headers
 
     headers = build_basic_headers(token)
@@ -231,33 +297,10 @@ async def get_pow_response(
             data = await resp.json()
             if data.get("code") != 0:
                 return ""
-            biz = data["data"]["biz_data"]
-            cd = biz.get("challenge") or biz  # 兼容两种响应结构
-            # 部分版本响应直接在 biz_data 层
-            if "algorithm" not in cd and "challenge" in biz:
-                cd = biz
-            algorithm = cd.get("algorithm", "")
-            if algorithm and algorithm != WasmPow.ALGO:
-                logger.warning("PoW 算法不匹配: %s", algorithm)
+            cd = _extract_challenge_dict(data)
+            if cd is None:
                 return ""
-            challenge = cd.get("challenge", "")
-            salt = cd.get("salt", "")
-            difficulty = int(cd.get("difficulty", 144000))
-            expire_at = int(cd.get("expire_at", int(time.time()) + 600))
-            signature = cd.get("signature", "")
-
-            ans = pow_solver.solve(challenge, salt, difficulty, expire_at)
-            pd = {
-                "algorithm": WasmPow.ALGO,
-                "challenge": challenge,
-                "salt": salt,
-                "answer": ans,
-                "signature": signature,
-                "target_path": target_path,
-            }
-            return base64.b64encode(
-                json.dumps(pd, separators=(",", ":"), ensure_ascii=False).encode()
-            ).decode()
+            return _build_pow_payload(cd, pow_solver, target_path)
     except Exception as exc:
         logger.warning("PoW 失败: %s", exc)
         return ""

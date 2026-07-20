@@ -8,8 +8,8 @@ from src.foundation.logger import get_logger
 
 import aiohttp
 
-from ..protocol.constants import DEFAULT_HOST
-from ..headers import build_headers
+from ..protocol.consts import DEFAULT_HOST
+from ..protocol.headers import build_headers
 
 logger = get_logger(__name__)
 

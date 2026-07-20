@@ -1,47 +1,24 @@
-"""
-util 模块。
-
-本文件为 Provider-Evo 项目标准模块，使用以下约定：
-
-- 模块路径：provider-plugin.Provider-Deepseek-Adapter.provider_deepseek.util
-- 文件名：util.py
-- 父包：provider-plugin/Provider-Deepseek-Adapter/provider_deepseek
-
-职责：
-
-    提供运行期凭证占位（API keys / accounts / session cookies 等）。
-    真实凭证由 git 仓库外的 accounts.py 或 .env-like override 提供；
-    本文件只暴露字段名与默认空值，供 SDK 与插件入口在导入失败时回退。
-
-对外接口：
-
-    本模块的 ``__all__`` 列出对外可导入的符号集合；其他内部符号
-    可能在重构中调整，调用方应只依赖 ``__all__`` 暴露的稳定 API。
-
-集成：
-
-    - SDK 入口：``plugin.py`` 中 ``create_plugin()`` 引用本模块以构造 platform adapter。
-    - 入口路由：``provider-self/src/routes/openai`` 通过 ``from src.core...`` 间接使用。
-    - 测试：本目录下的 ``tests/`` 子目录覆盖本模块的核心逻辑。
-
-依赖：
-
-    - 仅依赖 ``provider-sdk`` 与 Python 3.8+ 标准库；不引入第三方 HTTP 库。
-    - 不直接读环境变量；所有配置走 ``config/main_config.toml``。
-
-修改指引：
-
-    - 调整本模块时同步更新 ``docs-src/plugins/<name>.md`` 与对应 ``tests/``。
-    - 保持单文件 200-400 行；超长请拆为子包并通过 ``__init__.py`` 重新导出。
-    - 严禁放置 placeholder / 兜底 / 伪装通过的代码（见 ``AGENTS.md`` Hard Constraints）。
-"""
 
 
 from typing import Any, Dict, Optional
 
+from pathlib import Path
+
+from src.foundation.config.reader import get_config_reader
+
+_PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+
+def load_use_proxy(default: bool = False) -> bool:
+    """读取插件 config.toml 中的 use_proxy。"""
+    reader = get_config_reader()
+    config, _schema, _raw = reader.get_plugin_config(_PLUGIN_DIR)
+    return bool(config.get("use_proxy", default))
+
+
 from src.foundation.logger import get_logger
-from provider_deepseek.core.protocol.payloads import make_stream_id
-from provider_deepseek.core.protocol.constants import (
+from provider_deepseek.core.protocol.payload import make_stream_id
+from provider_deepseek.core.protocol.consts import (
     CAPS,
     CAPS_FLASH,
     CAPS_PRO,
@@ -59,9 +36,9 @@ from provider_deepseek.core.protocol.constants import (
 )
 from provider_deepseek.core.protocol.headers import build_basic_headers, build_headers
 from provider_deepseek.core.guard.hif import HifTokenManager, fetch_hif_tokens
-from provider_deepseek.core.guard.modelcache import ModelsCache
+from provider_deepseek.core.guard.mdlcache import ModelsCache
 from provider_deepseek.core.guard.pow import WasmPow, download_wasm, get_pow_response
-from provider_deepseek.core.session.sessionapi import (
+from provider_deepseek.core.session.sessapi import (
     create_session,
     delete_all_sessions,
     delete_session,
@@ -72,7 +49,7 @@ from provider_deepseek.core.session.sessionapi import (
     update_pinned,
     update_session_title,
 )
-from provider_deepseek.core.stream.streamparser import StreamParser
+from provider_deepseek.core.stream.strmpars import StreamParser
 from provider_deepseek.core.user.userapi import (
     export_all_history,
     get_client_settings,
@@ -128,7 +105,7 @@ def parse_sse_line(
 def __getattr__(name: str) -> Any:
     """模块级懒属性，按需导入实现类。"""
     if name in {"DeepseekAdapter", "Adapter"}:
-        from provider_deepseek.core.adapter.adaptercore import (  # noqa: PLC0415
+        from provider_deepseek.core.adapter.acore import (  # noqa: PLC0415
             DeepseekAdapter as _DeepseekAdapter,
         )
 

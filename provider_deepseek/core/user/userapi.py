@@ -3,18 +3,40 @@ from __future__ import annotations
 # src/platforms/deepseek/core/userapi.py
 """DeepSeek 用户相关 API 封装（登录/注册/验证码/设置等）"""
 
-import secrets
 import uuid
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 from src.foundation.logger import get_logger
 
 import aiohttp
 
-from provider_deepseek.core.protocol.constants import DEFAULT_HOST
-from provider_deepseek.core.protocol.headers import build_basic_headers, build_headers
+from provider_deepseek.core.protocol.consts import DEFAULT_HOST
+from provider_deepseek.core.protocol.headers import build_basic_headers
+from provider_deepseek.core.user.usersett import (
+    export_all_history,
+    get_client_settings,
+    get_current_user,
+    get_user_settings,
+    logout,
+    logout_all,
+    update_user_settings,
+)
 
 logger = get_logger(__name__)
+
+__all__ = [
+    "export_all_history",
+    "get_client_settings",
+    "get_current_user",
+    "get_user_settings",
+    "login",
+    "login_by_sms",
+    "logout",
+    "logout_all",
+    "send_email_code",
+    "send_sms_code",
+    "update_user_settings",
+]
 
 
 def _make_device_id() -> str:
@@ -24,6 +46,25 @@ def _make_device_id() -> str:
         UUID 字符串。
     """
     return str(uuid.uuid4())
+
+
+def _build_login_payload(username: str, password: str) -> Dict[str, Any]:
+    """根据用户名（邮箱或手机号）构造登录请求体，从 login() 抽出。"""
+    is_email = "@" in username
+    payload: Dict[str, Any] = {
+        "password": password,
+        "device_id": _make_device_id(),
+        "os": "web",
+    }
+    if is_email:
+        payload["email"] = username
+        payload["mobile"] = ""
+        payload["area_code"] = ""
+    else:
+        payload["email"] = ""
+        payload["mobile"] = username
+        payload["area_code"] = "+86"
+    return payload
 
 
 async def login(
@@ -44,21 +85,7 @@ async def login(
     Raises:
         Exception: 登录失败时抛出，含详细错误信息。
     """
-    is_email = "@" in username
-    payload: Dict[str, Any] = {
-        "password": password,
-        "device_id": _make_device_id(),
-        "os": "web",
-    }
-    if is_email:
-        payload["email"] = username
-        payload["mobile"] = ""
-        payload["area_code"] = ""
-    else:
-        payload["email"] = ""
-        payload["mobile"] = username
-        payload["area_code"] = "+86"
-
+    payload = _build_login_payload(username, password)
     headers = build_basic_headers()
     async with session.post(
         "https://{}/api/v0/users/login".format(DEFAULT_HOST),
@@ -209,215 +236,3 @@ async def send_email_code(
     except Exception as exc:
         logger.warning("send_email_code 失败: %s", exc)
         return False
-
-
-async def get_current_user(
-    session: aiohttp.ClientSession,
-    token: str,
-) -> Optional[Dict[str, Any]]:
-    """获取当前登录用户信息。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-
-    Returns:
-        用户信息字典或 None。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.get(
-            "https://{}/api/v0/users/current".format(DEFAULT_HOST),
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            return data.get("data", {}).get("biz_data", {}).get("user")
-    except Exception as exc:
-        logger.warning("get_current_user 失败: %s", exc)
-        return None
-
-
-async def logout(
-    session: aiohttp.ClientSession,
-    token: str,
-) -> bool:
-    """登出当前会话。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-
-    Returns:
-        是否成功。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.post(
-            "https://{}/api/v0/users/logout".format(DEFAULT_HOST),
-            headers=headers,
-            json={},
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            return resp.status == 200
-    except Exception as exc:
-        logger.warning("logout 失败: %s", exc)
-        return False
-
-
-async def logout_all(
-    session: aiohttp.ClientSession,
-    token: str,
-) -> bool:
-    """登出所有设备。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-
-    Returns:
-        是否成功。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.post(
-            "https://{}/api/v0/users/logout_all_sessions".format(DEFAULT_HOST),
-            headers=headers,
-            json={},
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            return resp.status == 200
-    except Exception as exc:
-        logger.warning("logout_all 失败: %s", exc)
-        return False
-
-
-async def get_user_settings(
-    session: aiohttp.ClientSession,
-    token: str,
-) -> Optional[Dict[str, Any]]:
-    """获取用户设置。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-
-    Returns:
-        设置字典或 None。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.get(
-            "https://{}/api/v0/users/settings".format(DEFAULT_HOST),
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            return data.get("data", {}).get("biz_data")
-    except Exception as exc:
-        logger.warning("get_user_settings 失败: %s", exc)
-        return None
-
-
-async def update_user_settings(
-    session: aiohttp.ClientSession,
-    token: str,
-    training_allowed: bool,
-) -> bool:
-    """更新用户设置。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-        training_allowed: 是否允许数据训练。
-
-    Returns:
-        是否成功。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.post(
-            "https://{}/api/v0/users/update_settings".format(DEFAULT_HOST),
-            headers=headers,
-            json={"training_allowed": training_allowed},
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            return resp.status == 200
-    except Exception as exc:
-        logger.warning("update_user_settings 失败: %s", exc)
-        return False
-
-
-async def get_client_settings(
-    session: aiohttp.ClientSession,
-    device_id: str,
-    scope: str = "",
-) -> Optional[Dict[str, Any]]:
-    """获取远程特征开关。
-
-    Args:
-        session: aiohttp ClientSession。
-        device_id: 设备 ID。
-        scope: 作用域（可选）。
-
-    Returns:
-        设置字典或 None。
-    """
-    headers = build_basic_headers()
-    params: Dict[str, str] = {"did": device_id}
-    if scope:
-        params["scope"] = scope
-    try:
-        async with session.get(
-            "https://{}/api/v0/client/settings".format(DEFAULT_HOST),
-            headers=headers,
-            params=params,
-            timeout=aiohttp.ClientTimeout(total=15),
-            ssl=False,
-        ) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            return data.get("data", {}).get("biz_data")
-    except Exception as exc:
-        logger.warning("get_client_settings 失败: %s", exc)
-        return None
-
-
-async def export_all_history(
-    session: aiohttp.ClientSession,
-    token: str,
-) -> Optional[Dict[str, Any]]:
-    """导出所有历史数据。
-
-    Args:
-        session: aiohttp ClientSession。
-        token: Bearer 令牌。
-
-    Returns:
-        导出状态字典或 None。
-    """
-    headers = build_headers(token)
-    try:
-        async with session.get(
-            "https://{}/api/v0/users/export_all".format(DEFAULT_HOST),
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=30),
-            ssl=False,
-        ) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            return data.get("data", {}).get("biz_data")
-    except Exception as exc:
-        logger.warning("export_all_history 失败: %s", exc)
-        return None

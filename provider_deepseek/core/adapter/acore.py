@@ -11,13 +11,13 @@ from src.foundation.logger import get_logger
 import aiohttp
 
 from provider_sdk.extensions.platform.adapter import PlatformAdapter
-from provider_deepseek.core.protocol.constants import (
+from provider_deepseek.core.protocol.consts import (
     CAPS,
     FETCH_MODELS_ENABLED,
     MODEL_FETCH_INTERVAL,
     MODELS,
 )
-from provider_deepseek.core.guard.modelcache import ModelsCache
+from provider_deepseek.core.guard.mdlcache import ModelsCache
 
 logger = get_logger(__name__)
 
@@ -214,9 +214,9 @@ class DeepseekAdapter(PlatformAdapter):
 
     def is_proxy_allowed(self) -> bool:
         """返回 DeepSeek 平台是否被允许使用代理切换。"""
-        from src.foundation.config import get_config
-        cfg = get_config()
-        return cfg.platforms_proxy.is_platform_enabled(self.name)
+        from provider_deepseek.util import load_use_proxy
+
+        return load_use_proxy()
 
     def is_proxy_enabled(self) -> bool:
         """返回 DeepSeek 平台当前是否启用代理覆盖。
