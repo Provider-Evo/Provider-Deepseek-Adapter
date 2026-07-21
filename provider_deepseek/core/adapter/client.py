@@ -10,6 +10,8 @@ from src.foundation.logger import get_logger
 
 import aiohttp
 
+from provider_sdk.model_ids import ModelIdRegistry
+
 from provider_deepseek.core.protocol.consts import (
     CAPS,
     DEFAULT_HOST,
@@ -51,7 +53,9 @@ class DeepseekClient(_ClientLifecycleMixin, _StreamRunMixin):
         """初始化客户端。"""
         self._session: Optional[aiohttp.ClientSession] = None
         self._pow: WasmPow = WasmPow()
-        self._models: List[str] = list(MODELS)
+        self._model_registry = ModelIdRegistry("deepseek")
+        self._model_registry.load()
+        self._models: List[str] = self._model_registry.register_many(MODELS)
         self._candidates: List[Any] = []
         # 每个账号对应一个 HIF 令牌管理器
         self._hif_managers: Dict[str, HifTokenManager] = {}
@@ -123,9 +127,9 @@ class DeepseekClient(_ClientLifecycleMixin, _StreamRunMixin):
         Args:
             models: 新的模型列表。
         """
-        self._models = list(models)
+        self._models = self._model_registry.register_many(models)
         for cand in self._candidates:
-            cand.models = list(models)
+            cand.models = list(self._models)
 
     def _rebuild_candidates(self) -> None:
         """根据当前账号状态重建候选项列表。"""
@@ -191,6 +195,7 @@ class DeepseekClient(_ClientLifecycleMixin, _StreamRunMixin):
         Yields:
             str（文本增量）或 dict（thinking/usage）。
         """
+        model = self._model_registry.resolve_upstream(model)
         supports_ts = model_supports_thinking_and_search(model)
         effective_thinking = thinking and supports_ts
         effective_search = search and supports_ts
